@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎧 声音墙</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    max-width: 680px; margin: 0 auto; padding: 24px 16px 60px;
+    background: #f6f7fb; color: #222;
+  }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: #888; font-size: 14px; margin-bottom: 24px; }
+  .card {
+    background: #fff; border-radius: 14px; padding: 20px;
+    box-shadow: 0 2px 12px rgba(0,0,0,.06); margin-bottom: 20px;
+  }
+  button {
+    padding: 12px 22px; font-size: 15px; border: none; border-radius: 10px;
+    cursor: pointer; margin: 4px 6px 4px 0; transition: .2s;
+  }
+  #startBtn { background: #ff5a5f; color: #fff; }
+  #startBtn:hover:not(:disabled) { background: #e8434a; }
+  #stopBtn { background: #444; color: #fff; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  #status { color: #666; font-size: 14px; margin-left: 6px; }
+  canvas { width: 100%; height: 70px; background: #111; border-radius: 10px; margin-top: 14px; }
+  .item {
+    background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px;
+    box-shadow: 0 1px 6px rgba(0,0,0,.05);
+  }
+  .item small { color: #999; font-size: 12px; }
+  audio { width: 100%; margin-top: 8px; height: 36px; }
+  .del { float: right; background: none; color: #bbb; padding: 0 6px; font-size: 18px; }
+  .del:hover { color: #ff5a5f; }
+  .empty { text-align: center; color: #aaa; padding: 30px; }
+</style>
+</head>
+<body>
+
+<h1>🎧 声音墙</h1>
+<div class="sub">录下你的声音，听听别人说了什么</div>
+
+<div class="card">
+  <button id="startBtn">● 开始录音</button>
+  <button id="stopBtn" disabled>■ 停止并上传</button>
+  <span id="status">准备就绪</span>
+  <canvas id="wave"></canvas>
+</div>
+
+<h2 style="font-size:18px">📻 随机声音</h2>
+<div id="list"><div class="empty">录下你的声音，上传成功后会随机抽取一条声音 🎧</div></div>
+
+<script>
+let mediaRecorder, chunks = [], audioCtx, analyser, raf, stream;
+const $ = id => document.getElementById(id);
+const startBtn = $('startBtn'), stopBtn = $('stopBtn'), status = $('status');
+const MAX_SEC = 30; // 最长录音时长
+let recTimer = null;
+
+function finishRecording(msg) {
+  clearInterval(recTimer); recTimer = null;
+  if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+  status.textContent = msg || '上传中...';
+  startBtn.disabled = false; stopBtn.disabled = true;
+}
+
+function drawWave() {
+  const canvas = $('wave'), ctx = canvas.getContext('2d');
+  canvas.width = canvas.offsetWidth; canvas.height = 70;
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  (function loop() {
+    raf = requestAnimationFrame(loop);
+    analyser.getByteTimeDomainData(data);
+    ctx.fillStyle = '#111'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2; ctx.beginPath();
+    const step = canvas.width / data.length;
+    data.forEach((v, i) => {
+      const y = (v / 255) * canvas.height;
+      i ? ctx.lineTo(i * step, y) : ctx.moveTo(0, y);
+    });
+    ctx.stroke();
+  })();
+}
+
+startBtn.onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(stream);
+    analyser = audioCtx.createAnalyser();
+    src.connect(analyser);
+    drawWave();
+    mediaRecorder = new MediaRecorder(stream);
+    chunks = [];
+    mediaRecorder.ondataavailable = e => chunks.push(e.data);
+    mediaRecorder.onstop = async () => {
+      cancelAnimationFrame(raf);
+      stream.getTracks().forEach(t => t.stop());
+      audioCtx.close();
+      await upload(new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' }));
+    };
+    mediaRecorder.start();
+    let sec = 0;
+    clearInterval(recTimer);
+    recTimer = setInterval(() => {
+      if (!mediaRecorder || mediaRecorder.state !== 'recording') return clearInterval(recTimer);
+      if (sec >= MAX_SEC) return finishRecording('⏱ 已录满 30 秒，自动上传');
+      status.textContent = '● 录音中 ' + String(Math.floor(sec/60)).padStart(2,'0') + ':' + String(sec++%60).padStart(2,'0') + ' / 00:30';
+    }, 1000);
+    startBtn.disabled = true; stopBtn.disabled = false;
+  } catch (e) {
+    alert('无法访问麦克风，请检查浏览器权限。\n（必须通过 http://localhost 访问）');
+  }
+};
+
+stopBtn.onclick = () => finishRecording('上传中...');
+
+async function upload(blob) {
+  const fd = new FormData();
+  fd.append('audio', blob, 'recording.webm');
+  try {
+    const r = await fetch('/api/upload', { method: 'POST', body: fd });
+    const d = await r.json();
+    status.textContent = r.ok ? '✅ 上传成功！' : '❌ ' + (d.error || '失败');
+    if (r.ok) loadRandom();
+  } catch (e) {
+    status.textContent = '❌ 上传失败：' + e.message;
+  }
+}
+
+async function loadRandom() {
+  const r = await fetch('/api/random');
+  const f = await r.json();
+  $('list').innerHTML = f
+    ? '<div class="item">' +
+      '<small>🎵 ' + f.filename + ' · ' + (f.size/1024).toFixed(1) + ' KB · ' + new Date(f.mtime).toLocaleString() + '</small>' +
+      '<audio controls preload="metadata" src="/uploads/' + f.filename + '"></audio>' +
+      '</div>'
+    : '<div class="empty">暂时还没有声音，先录一条吧 👆</div>';
+}
+</script>
+</body>
+</html>
